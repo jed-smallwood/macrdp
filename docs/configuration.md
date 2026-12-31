@@ -23,6 +23,9 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
 --allow-sleep             Let the Mac sleep / auto-lock normally (default
                           is to spawn `caffeinate` so an idle Mac doesn't
                           drop the connection mid-session)
+--awake-while-connected   Keep the Mac awake only while a client is connected
+--background-session      Serve your desktop while another account is on the
+                          Mac's screen (experimental; needs Screen Sharing on)
 --width / --height        Override autodetected display size
 --hidpi                   Capture the primary display at backing (Retina) pixel
                           resolution instead of logical points (e.g. 3024×1964

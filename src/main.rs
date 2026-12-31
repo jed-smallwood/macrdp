@@ -16,6 +16,7 @@ mod auth;
 mod auth_guard;
 mod auth_status;
 mod avc444;
+mod background_session;
 mod camera;
 mod capture;
 #[cfg(target_os = "macos")]
@@ -340,6 +341,21 @@ struct Args {
     /// management on.
     #[arg(long)]
     allow_sleep: bool,
+
+    /// Keep the Mac awake only while a client is connected, instead of for as
+    /// long as macrdp runs. A Mac that has gone to sleep can't be reached
+    /// until somebody wakes it. Config: AWAKE_WHILE_CONNECTED.
+    #[arg(long, conflicts_with_all = ["allow_sleep", "relay_socket"])]
+    awake_while_connected: bool,
+
+    /// Serve this account's desktop while another account is on the Mac's
+    /// screen (fast user switching). While a client is connected and this
+    /// account isn't in front, macrdp keeps a Screen Sharing connection to
+    /// this same Mac open, signed in with the account's own password: macOS
+    /// then gives the session a live display. Screen Sharing has to be on.
+    /// Config: BACKGROUND_SESSION.
+    #[arg(long, conflicts_with_all = ["skip_auth", "relay_socket"])]
+    background_session: bool,
 
     /// Attach a headless virtual display at --width × --height and serve
     /// THAT to the RDP client instead of mirroring the user's primary
@@ -984,25 +1000,6 @@ struct Args {
     /// interface entitlement (packaging/make-app.sh PROVISION_PROFILE=...). macOS-only.
     #[arg(long = "usb-spike")]
     usb_spike: bool,
-}
-
-/// Prevent macOS from going to sleep, dimming/sleeping the display, idle-
-/// locking, or spinning down disks while macrdp is running. `caffeinate
-/// -w PID` exits automatically when the supplied PID exits, so there's
-/// nothing to clean up on shutdown.
-#[cfg(target_os = "macos")]
-fn prevent_sleep() {
-    let pid = std::process::id().to_string();
-    let res = std::process::Command::new("/usr/bin/caffeinate")
-        .args(["-dimsu", "-w", &pid])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    match res {
-        Ok(child) => info!(caffeinate_pid = child.id(), "preventing sleep / auto-lock"),
-        Err(e) => warn!("could not spawn caffeinate to prevent sleep: {e}"),
-    }
 }
 
 /// The largest message a client may send on a static channel. Without it a
@@ -3041,6 +3038,12 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
     if on("MAIN_DISPLAY_WHILE_CONNECTED", false) {
         argv.push("--main-display-while-connected".into());
     }
+    if on("AWAKE_WHILE_CONNECTED", false) {
+        argv.push("--awake-while-connected".into());
+    }
+    if on("BACKGROUND_SESSION", false) {
+        argv.push("--background-session".into());
+    }
     if on("LOCK_ON_DISCONNECT", false) {
         argv.push("--lock-on-disconnect".into());
     }
@@ -3301,6 +3304,10 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
         // overlay watcher's REACTIVATION_GRACE before actually locking the
         // screen. Env-read at the disconnect edge via lock_on_disconnect_delay_ms().
         (
+            "BACKGROUND_SESSION_FULL_PICTURE",
+            "MACRDP_BACKGROUND_SESSION_FULL_PICTURE",
+        ),
+        (
             "LOCK_ON_DISCONNECT_DELAY_MS",
             "MACRDP_LOCK_ON_DISCONNECT_DELAY_MS",
         ),
@@ -3419,6 +3426,9 @@ const CONFIG_KEYS: &[&str] = &[
     "AUDIT_LOG",
     "AUTO_RECONNECT",
     "AUTO_UNLOCK",
+    "AWAKE_WHILE_CONNECTED",
+    "BACKGROUND_SESSION",
+    "BACKGROUND_SESSION_FULL_PICTURE",
     "BIND",
     "BITRATE",
     "BLANK_RECOVERY",
@@ -4094,8 +4104,8 @@ async fn async_main() -> Result<()> {
     let permission_activity = permissions::ActivityHook::default();
     #[cfg(target_os = "macos")]
     {
-        if !args.allow_sleep {
-            prevent_sleep();
+        if !args.allow_sleep && !args.awake_while_connected {
+            display_awake::prevent_sleep();
         }
         permissions::start(
             session_tracker.clone(),
@@ -4879,6 +4889,15 @@ async fn async_main() -> Result<()> {
         ))));
     }
     hooks.push(Box::new(display_awake::AwakeHook));
+    if args.awake_while_connected {
+        hooks.push(Box::new(display_awake::CaffeinateHook::default()));
+    }
+    if args.background_session {
+        hooks.push(Box::new(background_session::start(
+            username.clone(),
+            Arc::clone(&password),
+        )?));
+    }
     if let Some(activity) = &lock_activity {
         hooks.push(Box::new(lock_activity::ActivityHook(Arc::clone(activity))));
     }
@@ -5794,6 +5813,14 @@ mod config_tests {
 
     #[test]
     fn password_file_config_bridge() {
+        // Both are off unless asked for.
+        let p = write_temp("bg", "BACKGROUND_SESSION=1\nAWAKE_WHILE_CONNECTED=1\n");
+        let a = args_from_config(&p).unwrap();
+        assert!(a.background_session && a.awake_while_connected);
+        let p = write_temp("bg2", "BIND=127.0.0.1:3390\n");
+        let a = args_from_config(&p).unwrap();
+        assert!(!a.background_session && !a.awake_while_connected);
+
         // PASSWORD_FILE maps to --password-file and turns the Keychain default off.
         let p = write_temp("pwf1", "PASSWORD_FILE=/tmp/x/pw\n");
         let a = args_from_config(&p).unwrap();

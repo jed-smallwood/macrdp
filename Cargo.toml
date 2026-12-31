@@ -53,6 +53,11 @@ ironrdp-displaycontrol = "0.10"
 # via rustls/aws-lc-rs); a direct dep so the base build doesn't rely on the
 # multitransport feature for it.
 getrandom = "0.2"
+# Apple's Screen Sharing sign-in (src/background_session/sign_in.rs). All three
+# are in the tree already.
+aes = "0.9"
+md-5 = "0.11"
+num-bigint = "0.4"
 ironrdp-cliprdr = "0.9"
 ironrdp-core = "0.3"
 ironrdp-rdpsnd = "0.11"

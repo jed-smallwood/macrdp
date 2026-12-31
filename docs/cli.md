@@ -680,6 +680,20 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
                           #   config.env.
 --allow-sleep             # Don't run `caffeinate`: keep the Mac's normal sleep and
                           #   auto-lock. Command line only.
+--awake-while-connected   # Run `caffeinate` only while a client is connected, not
+                          #   for as long as macrdp runs. A sleeping Mac can't be
+                          #   reached. Not with --allow-sleep or --relay-socket. Off
+                          #   by default; AWAKE_WHILE_CONNECTED.
+--background-session      # EXPERIMENTAL. Serve this account's desktop while another
+                          #   account is on the Mac's screen: while a client is
+                          #   connected, macrdp keeps a Screen Sharing connection to
+                          #   127.0.0.1:5900 open, signed in as this account, which
+                          #   gives the session a live display. Needs Screen Sharing
+                          #   on; sends nothing unless launchd holds the port. Not
+                          #   with --skip-auth or --relay-socket. Off by default;
+                          #   BACKGROUND_SESSION. If the picture stands still,
+                          #   MACRDP_BACKGROUND_SESSION_FULL_PICTURE=1 asks Screen
+                          #   Sharing for the whole picture (more work for the Mac).
 --alt-tab-switch          # Also take Option+Tab (Alt+Tab from the client) as the app
                           #   switcher, beside Cmd+Tab; Option+Shift+Tab goes back. For
                           #   clients that forward Alt+Tab but not Win+Tab (mstsc

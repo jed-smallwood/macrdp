@@ -1832,6 +1832,7 @@ impl CaptureDisplay {
         // first (only when asleep). The wait polls with thread::sleep; keep it
         // off the task that also carries input and audio.
         tokio::task::spawn_blocking(|| {
+            crate::background_session::wait_until_ready(Duration::from_secs(10));
             crate::virtual_display::wake_displays_and_wait(Duration::from_secs(2))
         })
         .await
