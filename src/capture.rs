@@ -2348,6 +2348,8 @@ pub(crate) mod macos {
     pub struct ScreenCaptureUpdates {
         pub(super) trial: Option<crate::permissions::Trial>,
         stream: DisplayStream,
+        /// When `stream` began, for [`crate::background_session::capture_is_stale`].
+        stream_started: Instant,
         /// What `stream` captures, kept to reopen it after SCK stops it.
         display_id: u32,
         /// Whether `display_id` is the virtual display, which can come back under a new id.
@@ -2918,6 +2920,7 @@ pub(crate) mod macos {
             Ok(Self {
                 trial: None,
                 stream,
+                stream_started: Instant::now(),
                 display_id: display.display_id(),
                 follows_virtual_display: target_display_id.is_some(),
                 size_px: (u32::from(width), u32::from(height)),
@@ -3050,9 +3053,11 @@ pub(crate) mod macos {
                     crate::virtual_display::record_id_change(self.display_id, id);
                     self.display_id = id;
                 }
+                let stream_started = Instant::now();
                 match DisplayStream::start(display, &self.stream_config) {
                     Ok(stream) => {
                         self.stream = stream;
+                        self.stream_started = stream_started;
                         // The screen changed while the capture was down.
                         self.seeded = false;
                         self.first_frame_logged = false;
@@ -3439,6 +3444,17 @@ pub(crate) mod macos {
 
                 self.promote_frame_to_egfx();
                 self.leave_nv12().await?;
+
+                // --background-session: the display came up after this capture.
+                if crate::background_session::capture_is_stale(self.stream_started) {
+                    tracing::info!(
+                        "this account's display has just come up; starting the capture again"
+                    );
+                    self.stream.stop();
+                    self.last_frame = None;
+                    self.flush_remaining = 0;
+                    self.reopen_stream().await?;
+                }
 
                 if let Some(update) = self.pending.pop_front() {
                     return Ok(Some(update));

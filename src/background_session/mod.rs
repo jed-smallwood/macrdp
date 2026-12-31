@@ -32,6 +32,12 @@ const LOOK: Duration = Duration::from_secs(1);
 /// How long the connection outlives the client, for one that reconnects or
 /// takes over from another.
 const LINGER: Duration = Duration::from_secs(5);
+/// How long the display must have been up before a capture of it can be relied
+/// on. One started 0.1 s after the first picture stayed black or kept
+/// repeating the last picture (macOS 14.8), while the data still flowed. A
+/// capture that began before one of these is started again at it; the second
+/// is for a Mac too busy to be done by the first.
+const SETTLED: [Duration; 2] = [Duration::from_millis(1500), Duration::from_secs(5)];
 /// Waits between attempts; the last one repeats.
 const RETRY: [Duration; 4] = [
     Duration::from_secs(2),
@@ -53,7 +59,8 @@ enum Link {
     /// Not needed, or about to be opened.
     #[default]
     Closed,
-    Open,
+    /// Since when.
+    Open(Instant),
     /// The last attempt failed.
     Failed,
 }
@@ -100,12 +107,21 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// Waits until the connection is open or has failed.
-    fn wait(&self, timeout: Duration, in_front: impl Fn() -> bool) {
+    /// Waits until the display has been up for `settled`, or the attempt has
+    /// failed.
+    fn wait(&self, timeout: Duration, settled: Duration, in_front: impl Fn() -> bool) {
         let end = Instant::now() + timeout;
         let mut state = self.lock();
-        while state.client == Client::Connected && state.link == Link::Closed && !in_front() {
-            let left = end.saturating_duration_since(Instant::now());
+        while state.client == Client::Connected && !in_front() {
+            let now = Instant::now();
+            let left = match state.link {
+                Link::Closed => end.saturating_duration_since(now),
+                Link::Open(since) => match (since + settled).saturating_duration_since(now) {
+                    Duration::ZERO => return,
+                    left => left,
+                },
+                Link::Failed => return,
+            };
             if left.is_zero() {
                 tracing::warn!("this account's display isn't ready yet; starting anyway");
                 return;
@@ -117,6 +133,14 @@ impl Shared {
                 .0;
         }
     }
+}
+
+/// Whether a capture that began at `started` has to begin again, with the
+/// display up since `open`.
+fn began_too_early(started: Instant, open: Instant, now: Instant) -> bool {
+    SETTLED
+        .iter()
+        .any(|settled| started < open + *settled && open + *settled <= now)
 }
 
 /// What the supervisor asks of the world; replaced in tests.
@@ -176,7 +200,7 @@ fn supervise<C>(shared: &Shared, world: &World<C>) {
                     );
                     connection = Some(open);
                     failures = 0;
-                    shared.set_link(Link::Open);
+                    shared.set_link(Link::Open(Instant::now()));
                 }
                 Err(e) => {
                     let refused = e.is::<Refused>();
@@ -246,8 +270,18 @@ pub fn start(user: String, password: Arc<Zeroizing<String>>) -> Result<Backgroun
 /// at once without `--background-session`, or with this account in front.
 pub fn wait_until_ready(timeout: Duration) {
     if let Some(shared) = SHARED.get() {
-        shared.wait(timeout, crate::console::in_front);
+        shared.wait(timeout, SETTLED[0], crate::console::in_front);
     }
+}
+
+/// Whether a capture that began at `started` may be stuck on a picture from
+/// before this account's display was up, and has to be started again.
+#[cfg(target_os = "macos")]
+pub fn capture_is_stale(started: Instant) -> bool {
+    SHARED.get().is_some_and(|shared| match shared.lock().link {
+        Link::Open(since) => began_too_early(started, since, Instant::now()),
+        _ => false,
+    })
 }
 
 /// Tells the supervisor about clients that signed in, and that left.

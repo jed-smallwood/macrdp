@@ -173,7 +173,7 @@ fn is_open_only_for_a_client_behind_another_account() {
     );
 
     shared.arrived();
-    shared.wait(Duration::from_secs(5), || false);
+    shared.wait(Duration::from_secs(5), Duration::ZERO, || false);
     assert_eq!(open(&counts), 1);
 
     // A take-over: the old client is reported gone after the new one signed in.
@@ -212,7 +212,7 @@ fn a_refused_password_is_tried_once_for_each_client() {
     counts.refuse.store(true, Ordering::SeqCst);
     shared.arrived();
     // Doesn't hold up the capture either.
-    shared.wait(Duration::from_secs(5), || false);
+    shared.wait(Duration::from_secs(5), Duration::ZERO, || false);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(counts.tries.load(Ordering::SeqCst), 1);
     shared.left();
@@ -226,8 +226,42 @@ fn a_refused_password_is_tried_once_for_each_client() {
 fn capture_does_not_wait_without_need() {
     let shared = Shared::default();
     let started = Instant::now();
-    shared.wait(Duration::from_secs(5), || false);
+    shared.wait(Duration::from_secs(5), Duration::ZERO, || false);
     shared.arrived();
-    shared.wait(Duration::from_secs(5), || true);
+    shared.wait(Duration::from_secs(5), Duration::ZERO, || true);
     assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn capture_waits_for_the_display_to_settle() {
+    let shared = Shared::default();
+    shared.arrived();
+    let started = Instant::now();
+    shared.set_link(Link::Open(started));
+    let settled = Duration::from_millis(200);
+    shared.wait(Duration::from_secs(5), settled, || false);
+    assert!((settled..Duration::from_secs(2)).contains(&started.elapsed()));
+}
+
+#[test]
+fn an_early_capture_begins_again_at_each_mark() {
+    let open = Instant::now() + Duration::from_secs(100);
+    let at = |ms: i64| match u64::try_from(ms) {
+        Ok(ms) => open + Duration::from_millis(ms),
+        Err(_) => open - Duration::from_millis(ms.unsigned_abs()),
+    };
+    for (started, now, again) in [
+        (-9000, 1000, false),
+        (-9000, 1500, true),
+        (100, 1600, true),
+        (1600, 4900, false),
+        (1600, 5000, true),
+        (5100, 90_000, false),
+    ] {
+        assert_eq!(
+            began_too_early(at(started), open, at(now)),
+            again,
+            "{started} {now}"
+        );
+    }
 }
