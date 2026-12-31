@@ -2,7 +2,7 @@
 //!
 //! `ironrdp_server` hands us scancodes (PS/2 Set 1) and absolute mouse coords
 //! in desktop-pixel space. We translate to macOS virtual keycodes and post via
-//! `CGEventPost(kCGHIDEventTap)`. Non-macOS targets get a logging stub.
+//! `CGEventPost` (see `console::event_tap` for where). Non-macOS targets get a logging stub.
 
 use ironrdp_server::{KeyboardEvent, MouseButton, MouseEvent, RdpServerInputHandler};
 #[cfg(not(target_os = "macos"))]
@@ -1252,8 +1252,7 @@ mod macos {
     use anyhow::{anyhow, Result};
     use core_graphics::display::CGDisplay;
     use core_graphics::event::{
-        CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
-        ScrollEventUnit,
+        CGEvent, CGEventFlags, CGEventType, CGMouseButton, EventField, ScrollEventUnit,
     };
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use core_graphics::geometry::CGPoint;
@@ -1941,7 +1940,7 @@ mod macos {
                         f |= CGEventFlags::CGEventFlagNumericPad;
                     }
                     ev.set_flags(f);
-                    ev.post(CGEventTapLocation::HID);
+                    ev.post(crate::console::event_tap());
                 }
                 released.1 = self.remapped_keys.drain().collect();
                 released.1.sort_unstable();
@@ -2217,7 +2216,7 @@ mod macos {
                                     CGEvent::new_keyboard_event(self.source.clone(), 0, down)
                                 {
                                     ev.set_string_from_utf16_unchecked(&utf16);
-                                    ev.post(CGEventTapLocation::HID);
+                                    ev.post(crate::console::event_tap());
                                 }
                             }
                         }
@@ -2243,7 +2242,7 @@ mod macos {
                 flags |= CGEventFlags::CGEventFlagNumericPad;
             }
             ev.set_flags(flags);
-            ev.post(CGEventTapLocation::HID);
+            ev.post(crate::console::event_tap());
             self.held_keys.note(vk, down);
         }
 
@@ -2263,7 +2262,7 @@ mod macos {
             };
             ev.set_flags(self.mods.cg_flags());
             ev.set_type(CGEventType::FlagsChanged);
-            ev.post(CGEventTapLocation::HID);
+            ev.post(crate::console::event_tap());
         }
 
         /// Swap Control→Command in both the public CGEventFlag bits and the
@@ -2329,14 +2328,14 @@ mod macos {
                 {
                     ev.set_flags(swapped);
                     ev.set_type(CGEventType::FlagsChanged);
-                    ev.post(CGEventTapLocation::HID);
+                    ev.post(crate::console::event_tap());
                 } else {
                     warn!("CGEvent::new_keyboard_event failed (ctrl→cmd flags)");
                 }
             }
             if let Ok(ev) = CGEvent::new_keyboard_event(self.source.clone(), vk, down) {
                 ev.set_flags(swapped);
-                ev.post(CGEventTapLocation::HID);
+                ev.post(crate::console::event_tap());
             } else {
                 warn!(vk, "CGEvent::new_keyboard_event failed (ctrl→cmd key)");
             }
@@ -2363,14 +2362,14 @@ mod macos {
             if let Ok(ev) = CGEvent::new_keyboard_event(self.source_hid.clone(), VK_LCMD, true) {
                 ev.set_flags(swapped);
                 ev.set_type(CGEventType::FlagsChanged);
-                ev.post(CGEventTapLocation::HID);
+                ev.post(crate::console::event_tap());
             } else {
                 warn!("CGEvent::new_keyboard_event failed (alt→cmd flags)");
             }
             for down in [true, false] {
                 if let Ok(ev) = CGEvent::new_keyboard_event(self.source.clone(), vk, down) {
                     ev.set_flags(swapped);
-                    ev.post(CGEventTapLocation::HID);
+                    ev.post(crate::console::event_tap());
                 } else {
                     warn!(vk, down, "CGEvent::new_keyboard_event failed (alt→cmd key)");
                 }
@@ -2591,7 +2590,7 @@ mod macos {
                 return;
             };
             ev.set_string_from_utf16_unchecked(&text);
-            ev.post(CGEventTapLocation::HID);
+            ev.post(crate::console::event_tap());
         }
 
         pub fn mouse(
@@ -2756,7 +2755,7 @@ mod macos {
             // set — and so this path, which fires hundreds of times a second,
             // never evaluates the frontmost-app check itself.
             ev.set_flags(self.mouse_flags(self.left_down && self.left_click_remapped));
-            ev.post(CGEventTapLocation::HID);
+            ev.post(crate::console::event_tap());
 
             // Hovering an icon on the app-switcher HUD selects it, as in the
             // native switcher. `hit_test` is one atomic load while no switcher
@@ -2797,7 +2796,7 @@ mod macos {
             ev.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, number);
             ev.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
             ev.set_flags(self.mouse_flags(false));
-            ev.post(CGEventTapLocation::HID);
+            ev.post(crate::console::event_tap());
         }
 
         fn button(&mut self, button: CGMouseButton, down: bool) {
@@ -2905,7 +2904,7 @@ mod macos {
             // Windows-style Ctrl+click opens a link in a new tab (Cmd+click)
             // rather than firing a secondary/context click.
             ev.set_flags(self.mouse_flags(remapped));
-            ev.post(CGEventTapLocation::HID);
+            ev.post(crate::console::event_tap());
 
             // On a button-down, record which app's window is under the cursor so
             // the Ctrl→Cmd suppression knows the real focus target — the only way
@@ -2975,7 +2974,7 @@ mod macos {
             // accessibility gesture — silently rewriting it to Cmd+scroll would
             // hijack a system binding.
             ev.set_flags(self.mods.cg_flags());
-            ev.post(CGEventTapLocation::HID);
+            ev.post(crate::console::event_tap());
         }
     }
 
@@ -5747,9 +5746,9 @@ mod macos {
                     m.set_flags(CGEventFlags::empty());
                     d.set_flags(CGEventFlags::empty());
                     u.set_flags(CGEventFlags::empty());
-                    m.post(CGEventTapLocation::HID);
-                    d.post(CGEventTapLocation::HID);
-                    u.post(CGEventTapLocation::HID);
+                    m.post(crate::console::event_tap());
+                    d.post(crate::console::event_tap());
+                    u.post(crate::console::event_tap());
                     debug!("ax_press_spotlight: mouse move+click posted");
                     true
                 }

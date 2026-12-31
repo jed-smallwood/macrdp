@@ -27,6 +27,7 @@ mod config_bool;
 mod conn_hooks;
 #[cfg(test)]
 mod conn_test;
+mod console;
 mod cursor;
 mod display_awake;
 #[cfg(target_os = "macos")]
@@ -2038,11 +2039,22 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     // in the keyboard-layout translation notes in known-quirks.md).
     const VK_RETURN: u16 = 0x24;
 
+    // The keys go in as hardware ones, so to the account in front. While that's
+    // another account, the state counts as unknown, which stops the typing: the
+    // password must never land on somebody else's desktop.
+    let lock_state = || {
+        if console::in_front() {
+            virtual_display::screen_is_locked()
+        } else {
+            None
+        }
+    };
+
     let Some(_in_flight) = InFlight::take(&AUTO_UNLOCK_IN_FLIGHT) else {
         tracing::info!("auto-unlock: an attempt is already running; not starting another");
         return AutoUnlockOutcome::StoppedTyping;
     };
-    match virtual_display::screen_is_locked() {
+    match lock_state() {
         Some(true) => {}
         Some(false) => {
             // CONFIRMED not locked — a lock-cycle boundary. Clear the shared
@@ -2061,8 +2073,8 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
             // AUTO_UNLOCK_MAX_SUBMISSIONS exists to enforce. Skip this
             // attempt (safe direction); the next reconnect tries again.
             warn!(
-                "auto-unlock: could not determine whether the screen is \
-                 locked — skipping this attempt"
+                "auto-unlock: another account is on the Mac's screen, or could \
+                 not determine whether it is locked — skipping this attempt"
             );
             return AutoUnlockOutcome::SkippedUnsafe;
         }
@@ -2163,7 +2175,7 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
         AutoUnlockOutcome::StoppedTyping
     };
     for _ in 0..(plan.len() + 4).min(64) {
-        if !may_keep_typing(virtual_display::screen_is_locked()) {
+        if !may_keep_typing(lock_state()) {
             return stopped("clearing the field");
         }
         if let Ok(down) = CGEvent::new_keyboard_event(source.clone(), VK_DELETE, true) {
@@ -2198,7 +2210,7 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
         f
     };
     for (vk, shift, option) in &plan {
-        if !may_keep_typing(virtual_display::screen_is_locked()) {
+        if !may_keep_typing(lock_state()) {
             if shift_held || option_held {
                 post_flags(CGEventFlags::empty());
             }
@@ -2264,7 +2276,7 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     const RETURN_ATTEMPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
     const UNLOCK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
     loop {
-        match virtual_display::screen_is_locked() {
+        match lock_state() {
             Some(true) => {}
             // Unlocked since the last look: by the last Return after its poll
             // window, or by someone at the Mac. Either way, done.
@@ -2298,7 +2310,7 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
             // same as "still locked": keep polling within this Return's
             // budget, then fall through to retry (which still costs a
             // real reserved submission, so this can't loop forever).
-            if virtual_display::screen_is_locked() == Some(false) {
+            if lock_state() == Some(false) {
                 use std::sync::atomic::Ordering as AtomicOrdering;
                 AUTO_UNLOCK_SUBMISSIONS.store(0, AtomicOrdering::SeqCst);
                 AUTO_UNLOCK_GAVE_UP.store(false, AtomicOrdering::SeqCst);
