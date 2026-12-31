@@ -143,6 +143,33 @@ fn began_too_early(started: Instant, open: Instant, now: Instant) -> bool {
         .any(|settled| started < open + *settled && open + *settled <= now)
 }
 
+/// Something being made in a task of its own. The capture loop's futures are
+/// dropped many times a second, whenever the server has something else to do,
+/// so work that takes longer than that would never end inside them.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct Making<T>(tokio::sync::oneshot::Receiver<Result<T>>);
+
+impl<T: Send + 'static> Making<T> {
+    pub fn start(work: impl std::future::Future<Output = Result<T>> + Send + 'static) -> Self {
+        let (done, result) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            // Nobody may be waiting any more; then what was made is dropped.
+            let _ = done.send(work.await);
+        });
+        Self(result)
+    }
+
+    /// The result, once.
+    pub fn take(&mut self) -> Option<Result<T>> {
+        use tokio::sync::oneshot::error::TryRecvError;
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Closed) => Some(Err(anyhow::anyhow!("the task ended early"))),
+        }
+    }
+}
+
 /// What the supervisor asks of the world; replaced in tests.
 struct World<C> {
     in_front: Box<dyn Fn() -> bool + Send>,

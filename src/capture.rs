@@ -2345,11 +2345,24 @@ pub(crate) mod macos {
         }
     }
 
+    /// A capture nobody reads yet; stopped if nobody ever does.
+    struct SpareStream(Option<DisplayStream>);
+
+    impl Drop for SpareStream {
+        fn drop(&mut self) {
+            if let Some(stream) = &self.0 {
+                stream.stop();
+            }
+        }
+    }
+
     pub struct ScreenCaptureUpdates {
         pub(super) trial: Option<crate::permissions::Trial>,
         stream: DisplayStream,
         /// When `stream` began, for [`crate::background_session::capture_is_stale`].
         stream_started: Instant,
+        /// The capture that will take over from `stream`.
+        replacement: Option<crate::background_session::Making<SpareStream>>,
         /// What `stream` captures, kept to reopen it after SCK stops it.
         display_id: u32,
         /// Whether `display_id` is the virtual display, which can come back under a new id.
@@ -2921,6 +2934,7 @@ pub(crate) mod macos {
                 trial: None,
                 stream,
                 stream_started: Instant::now(),
+                replacement: None,
                 display_id: display.display_id(),
                 follows_virtual_display: target_display_id.is_some(),
                 size_px: (u32::from(width), u32::from(height)),
@@ -3005,6 +3019,42 @@ pub(crate) mod macos {
                 }
             }
             Ok(())
+        }
+
+        /// Starts another capture beside one that may be stuck, and changes over
+        /// once it runs. Never waits: see [`crate::background_session::Making`].
+        fn replace_stale_stream(&mut self) {
+            if let Some(making) = self.replacement.as_mut() {
+                match making.take() {
+                    None => {}
+                    Some(Ok(mut spare)) => {
+                        self.replacement = None;
+                        if let Some(stream) = spare.0.take() {
+                            std::mem::replace(&mut self.stream, stream).stop();
+                            // The next sample goes out whole.
+                            self.seeded = false;
+                            self.first_frame_logged = false;
+                            tracing::info!("changed over to the new capture");
+                        }
+                    }
+                    Some(Err(e)) => {
+                        self.replacement = None;
+                        tracing::warn!("couldn't start the capture again: {e:#}");
+                    }
+                }
+            } else if crate::background_session::capture_is_stale(self.stream_started) {
+                tracing::info!(
+                    "this account's display came up around when the capture began; starting another"
+                );
+                self.stream_started = Instant::now();
+                let (id, config) = (self.display_id, self.stream_config.clone());
+                self.replacement = Some(crate::background_session::Making::start(async move {
+                    let display = find_sck_display(id).await?;
+                    let stream = DisplayStream::start(&display, &config)
+                        .map_err(|e| anyhow!("SCStream::start_capture failed: {e:?}"))?;
+                    Ok(SpareStream(Some(stream)))
+                }));
+            }
         }
 
         /// Waits for the display of a capture SCK stopped to come back (a
@@ -3446,15 +3496,7 @@ pub(crate) mod macos {
                 self.leave_nv12().await?;
 
                 // --background-session: the display came up after this capture.
-                if crate::background_session::capture_is_stale(self.stream_started) {
-                    tracing::info!(
-                        "this account's display has just come up; starting the capture again"
-                    );
-                    self.stream.stop();
-                    self.last_frame = None;
-                    self.flush_remaining = 0;
-                    self.reopen_stream().await?;
-                }
+                self.replace_stale_stream();
 
                 if let Some(update) = self.pending.pop_front() {
                     return Ok(Some(update));

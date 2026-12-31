@@ -265,3 +265,47 @@ fn an_early_capture_begins_again_at_each_mark() {
         );
     }
 }
+
+#[tokio::test]
+async fn what_is_being_made_survives_dropped_futures() {
+    struct Made(Arc<AtomicUsize>);
+    impl Drop for Made {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let make = |ms| {
+        let made = Made(dropped.clone());
+        Making::start(async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            Ok(made)
+        })
+    };
+    let mut making = make(100);
+    assert!(making.take().is_none());
+    let mut rounds = 0;
+    let made = loop {
+        // A round of the server's loop, cut short.
+        let round = tokio::time::sleep(Duration::from_secs(60));
+        let _ = tokio::time::timeout(Duration::from_millis(5), round).await;
+        rounds += 1;
+        if let Some(made) = making.take() {
+            break made.unwrap();
+        }
+    };
+    assert!(rounds > 1);
+    assert_eq!(dropped.load(Ordering::SeqCst), 0);
+    drop(made);
+
+    // The client leaves before it's done, or before it's taken.
+    drop(make(20));
+    let unread = make(0);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(unread);
+    assert_eq!(dropped.load(Ordering::SeqCst), 3);
+
+    let mut failing = Making::<()>::start(async { anyhow::bail!("no") });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(failing.take().unwrap().is_err());
+}
